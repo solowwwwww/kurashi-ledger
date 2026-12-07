@@ -11,10 +11,10 @@ export const sections = {
 }
 export const initial = '2026-11-25'
 export const yen = n => new Intl.NumberFormat('ja-JP',{style:'currency',currency:'JPY'}).format(n)
-export const today = () => {
-  const d = new Date()
+const localDate = d => {
   return [d.getFullYear(), d.getMonth()+1, d.getDate()].map(n => String(n).padStart(2,'0')).join('-')
 }
+export const today = () => localDate(new Date())
 export const validDate = d => typeof d === 'string' && /^[1-9]\d{3}-\d{2}-\d{2}$/.test(d) && Number.isFinite(Date.parse(d)) && new Date(d).toISOString().slice(0,10) === d
 export const amount = (n,min=1) => Number.isSafeInteger(n) && n >= min
 const iso = d => d.toISOString().slice(0,10)
@@ -53,6 +53,11 @@ const sum = rows => rows.reduce((total,row) => {
   if (!Number.isSafeInteger(next)) throw Error('合计超出可精确计算的范围')
   return next
 },0)
+export function reservationDisplayOrder(reservations) {
+  const ended=reservations.filter(row=>row.status==='closed')
+  const time=row=>Number.isFinite(Date.parse(row.closedAt))?Date.parse(row.closedAt):-Infinity
+  return [...reservations.filter(row=>row.status!=='closed'),...ended.sort((a,b)=>time(b)-time(a)||0)]
+}
 export const acceptsPayment = r => Boolean(r && r.status!=='closed' && r.status!=='cancelled')
 
 export function summarize(b,data) {
@@ -105,35 +110,106 @@ export function livingBreakdown(total, {expenses, outstanding, available, actual
     availableShortfall: actual<=total ? Math.max(0,-available) : 0
   }
 }
-export function weeks(b,data) {
-  const {expenses} = summarize(b,data)
-  const result = []
+export function weekRanges(b) {
+  const ranges=[]
   for(let start=b.startDate;start<=b.endDate;start=addDays(start,7)) {
-    const end = [addDays(start,6),b.endDate].sort()[0]
-    const rows=expenses.filter(t=>t.date>=start && t.date<=end)
-    const actual=sum(rows)
-    const planned=data.weeklyBudgets.find(w=>w.budgetId===b.id && w.startDate===start)?.plannedAmount
-    result.push({start,end,actual,planned,remaining:planned===undefined?undefined:planned-actual,
-      categories:Object.fromEntries(categories.map(c=>[c,sum(rows.filter(t=>t.category===c))]))})
+    const end=addDays(start,6)
+    ranges.push({start,end:end<b.endDate?end:b.endDate})
   }
+  return ranges
+}
+const days=(start,end)=>(Date.parse(end)-Date.parse(start))/86400000+1
+function share(value,count,divisor) {
+  return BigInt(value)*BigInt(count)/BigInt(divisor)
+}
+function initialWeekBudget(b,week,available) {
+  const balance=BigInt(Math.max(0,available))
+  const divisor=BigInt(days(week.start,b.endDate))
+  return Number((balance*BigInt(days(week.start,week.end))+divisor/2n)/divisor)
+}
+function weekStartBalance(b,data,start,day,estimated) {
+  const localDay=value=>{
+    const d=new Date(value)
+    return Number.isFinite(d.getTime())?localDate(d):''
+  }
+  const reservations=estimated?data.reservations.flatMap(row=>{
+    if(row.budgetId!==b.id) return [row]
+    const created=localDay(row.createdAt)
+    if(created>=start&&created<=day) return []
+    const ended=localDay(row.closedAt||row.deletedAt)
+    return ended>=start&&ended<=day?[{...row,status:'planned'}]:[row]
+  }):data.reservations
+  return summarize(b,{...data,reservations,transactions:data.transactions.filter(t=>t.date<start)}).available
+}
+
+// All ledger mutations take a checkpoint before editing. A checkpoint confirms that
+// the stored ledger state can be used for openings after the last observed day.
+export function captureWeeklyBudgets(data,day) {
+  let snapshots=data.weeklyBudgets
+  let changed=false
+  const budgets=data.budgets.map(b=>{
+    if(day<b.startDate) return b
+    const observed=b.weeklyObservedOn
+    if(observed===day||observed>b.endDate||observed>day) return b
+    for(const week of weekRanges(b)) {
+      if(week.start>day) break
+      const existing=snapshots.find(row=>row.budgetId===b.id&&row.startDate===week.start)
+      if(existing?.initialAmount!==undefined) continue
+      const verified=Boolean(observed&&observed<week.start)
+      const current=day<=week.end
+      if(!verified&&!current) continue
+      const snapshot={...existing,id:existing?.id??crypto.randomUUID(),budgetId:b.id,
+        startDate:week.start,endDate:week.end,
+        initialAmount:initialWeekBudget(b,week,weekStartBalance(b,data,week.start,day,!verified)),
+        ...(verified?{}:{estimated:true})}
+      snapshots=existing?snapshots.map(row=>row===existing?snapshot:row):[...snapshots,snapshot]
+    }
+    changed=true
+    return {...b,weeklyObservedOn:day}
+  })
+  return changed?{...data,budgets,weeklyBudgets:snapshots}:data
+}
+
+export function weeklyExpenseRows(b,data) {
+  const reserved=new Map(data.reservations.filter(row=>row.budgetId===b.id).map(row=>[row.id,row.plannedAmount]))
+  const expenses=summarize(b,data).expenses.sort((a,c)=>a.date.localeCompare(c.date)||
+    (a.createdAt??'').localeCompare(c.createdAt??'')||a.id.localeCompare(c.id))
+  return expenses.flatMap(row=>{
+    const balance=reserved.get(row.reservationId)??0
+    const covered=Math.min(balance,row.amount)
+    if(covered) reserved.set(row.reservationId,balance-covered)
+    return covered===row.amount?[]:[covered?{...row,amount:row.amount-covered,weeklyShare:true}:row]
+  })
+}
+
+export function weeks(b,data,day=today()) {
+  const expenses=weeklyExpenseRows(b,data)
+  const result=weekRanges(b).map(({start,end})=>{
+    const rows=expenses.filter(t=>t.date>=start&&t.date<=end)
+    const snapshot=data.weeklyBudgets.find(w=>w.budgetId===b.id&&w.startDate===start)
+    const planned=snapshot?.initialAmount
+    const actual=sum(rows)
+    return {start,end,actual,planned,estimated:Boolean(snapshot?.estimated),
+      status:day<start?'future':day>end?'past':'current',
+      remaining:planned===undefined?undefined:planned-actual,
+      categories:Object.fromEntries(categories.map(c=>[c,sum(rows.filter(t=>t.category===c))]))}
+  })
+  const current=result.find(row=>row.status==='current')
+  if(!current) return result
+  const spendable=Math.max(0,summarize(b,data).available)
+  current.canSpend=current.remaining===undefined?undefined:current.remaining<0?current.remaining:Math.min(current.remaining,spendable)
+  const future=result.filter(row=>row.status==='future')
+  if(!future.length||current.canSpend===undefined) return result
+  const available=spendable-Math.max(0,current.canSpend)
+  const divisor=days(future[0].start,b.endDate)
+  const parts=future.map(row=>{
+    const count=days(row.start,row.end)
+    row.planned=Number(share(available,count,divisor))
+    return {row,remainder:(BigInt(available)*BigInt(count))%BigInt(divisor)}
+  }).sort((a,c)=>Number(c.remainder-a.remainder)||a.row.start.localeCompare(c.row.start))
+  const remainder=available-parts.reduce((total,{row})=>total+row.planned,0)
+  for(const part of parts.slice(0,remainder)) part.row.planned++
   return result
-}
-export function weeklyAllocation(b,data) {
-  const {outstanding}=summarize(b,data)
-  const limit=Math.max(0,b.totalAmount-outstanding)
-  const planned=sum(data.weeklyBudgets.filter(w=>w.budgetId===b.id).map(w=>({amount:w.plannedAmount})))
-  return {limit,planned,over:Math.max(0,planned-limit)}
-}
-export function updateWeeklyBudget(b,data,week,plannedAmount) {
-  if(plannedAmount!==undefined&&!amount(plannedAmount,0)) throw Error('请输入整数日元金额')
-  const existing=data.weeklyBudgets.find(w=>w.budgetId===b.id&&w.startDate===week.start)
-  const rows=data.weeklyBudgets.filter(w=>w!==existing)
-  if(plannedAmount!==undefined) rows.push({id:existing?.id??crypto.randomUUID(),budgetId:b.id,startDate:week.start,endDate:week.end,plannedAmount})
-  const updated={...data,weeklyBudgets:rows}
-  const before=weeklyAllocation(b,data)
-  const after=weeklyAllocation(b,updated)
-  if(after.over>0&&after.over>=before.over) throw Error('周预算合计超出可分配金额 '+yen(after.over)+'，请调低金额')
-  return updated
 }
 export function sectionTotal(b,section,data) {
   const entries=data.allocations.filter(row=>row.budgetId===b.id&&row.section===section)
@@ -256,6 +332,7 @@ export function validate(data) {
       if(b.salaryDetails?.[field]!==undefined) validateAllocationDetails(b.salaryDetails[field],1)
     }
     if(b.investmentBudget!==undefined&&!amount(b.investmentBudget,0)) throw Error('投资总预算必须为非负整数日元')
+    if(b.weeklyObservedOn!==undefined&&(!validDate(b.weeklyObservedOn)||b.weeklyObservedOn<b.startDate)) throw Error('无效的周预算核对日期')
     starts.add(b.startDate)
   }
   for(const r of data.reservations) {
@@ -266,8 +343,11 @@ export function validate(data) {
   for(const w of data.weeklyBudgets) {
     const b=budgets.get(w.budgetId)
     const key=JSON.stringify([w.budgetId,w.startDate])
-    if(!b||weekKeys.has(key)||!amount(w.plannedAmount,0)||
-       !weeks(b,{...data,transactions:[]}).some(x=>x.start===w.startDate&&x.end===w.endDate)) throw Error('无效或重复的周预算')
+    if(!b||weekKeys.has(key)||(w.plannedAmount===undefined&&w.initialAmount===undefined)||
+       (w.plannedAmount!==undefined&&!amount(w.plannedAmount,0))||
+       (w.initialAmount!==undefined&&!amount(w.initialAmount,0))||
+       (w.estimated!==undefined&&(typeof w.estimated!=='boolean'||w.initialAmount===undefined))||
+       !weekRanges(b).some(x=>x.start===w.startDate&&x.end===w.endDate)) throw Error('无效或重复的周预算')
     weekKeys.add(key)
   }
   for(const t of data.transactions) {

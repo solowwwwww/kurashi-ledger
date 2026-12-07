@@ -44,8 +44,8 @@ export function previewCSV(text,data) {
       if(row.length!==keys.length||!/^\d+$/.test(row[2])) throw Error('字段数量或金额无效')
       if(seen.has(row[0])) throw Error('重复交易 ID')
       const t=Object.fromEntries(keys.map((k,i)=>[k,k==='amount'?Number(row[i]):row[i]]))
-      if(t.reservationId&&data.reservations.some(r=>r.id===t.reservationId&&r.status==='closed')) {
-        throw Error('已结束的预留不能新增关联消费')
+      if(t.reservationId&&data.reservations.some(r=>r.id===t.reservationId&&(r.status==='closed'||r.deletedAt))) {
+        throw Error('已结束或移除的预留不能新增关联消费')
       }
       const now=new Date().toISOString()
       const next={...candidate,transactions:[...candidate.transactions,{...t,createdAt:now,updatedAt:now}]}
@@ -58,7 +58,8 @@ export function previewCSV(text,data) {
   return {accepted,rejected}
 }
 export function exportBackup(data) {
-  return JSON.stringify({format:'kurashi-ledger',version:3,data},null,2)
+  const budgets=data.budgets.map(({weeklyObservedOn,...budget})=>budget)
+  return JSON.stringify({format:'kurashi-ledger',version:4,data:{...data,budgets}},null,2)
 }
 export function mergeBackup(text,current) {
   const incoming=readBackup(text)
@@ -68,6 +69,19 @@ export function mergeBackup(text,current) {
     const ids=new Set(current[name].map(row=>row.id))
     data[name]=[...current[name]]
     for(const row of incoming[name]) {
+      if(name==='weeklyBudgets') {
+        const index=data[name].findIndex(existing=>existing.budgetId===row.budgetId&&existing.startDate===row.startDate)
+        if(index!==-1) {
+          const existing=data[name][index]
+          const merged={...row,...existing}
+          if(existing.estimated&&row.initialAmount!==undefined&&!row.estimated) merged.initialAmount=row.initialAmount
+          if(merged.initialAmount!==undefined&&
+             ((existing.initialAmount!==undefined&&!existing.estimated)||(row.initialAmount!==undefined&&!row.estimated))) delete merged.estimated
+          data[name][index]=merged
+          skipped++
+          continue
+        }
+      }
       if(ids.has(row.id)) {skipped++;continue}
       data[name].push(row)
     }
@@ -76,7 +90,11 @@ export function mergeBackup(text,current) {
 }
 export function readBackup(text) {
   const file=JSON.parse(text)
-  if(file?.format!=='kurashi-ledger'||![1,2,3].includes(file.version)) throw Error('不支持的备份格式或版本')
+  if(file?.format!=='kurashi-ledger'||![1,2,3,4].includes(file.version)) throw Error('不支持的备份格式或版本')
+  if(file.version===4) {
+    validate(file.data)
+    return {...file.data,budgets:file.data.budgets.map(({weeklyObservedOn,...budget})=>budget)}
+  }
   if(file.version===3) return validate(file.data)
   return validate({...file.data,...(file.version===1?{allocations:[]}:{}),salaryPlans:[]})
 }

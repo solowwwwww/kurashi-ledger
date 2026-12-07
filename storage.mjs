@@ -1,9 +1,9 @@
-import {stores, seed, validate} from './ledger.mjs'
+import {stores, seed, validate, today, captureWeeklyBudgets} from './ledger.mjs'
 
 export const dbName = 'kurashi-ledger'
 export function openLedger() {
   return new Promise((resolve,reject)=>{
-    const request=indexedDB.open(dbName,3)
+    const request=indexedDB.open(dbName,4)
     request.onupgradeneeded=event=>{
       const db=request.result
       for(const name of stores) if(!db.objectStoreNames.contains(name)) db.createObjectStore(name,{keyPath:'id'})
@@ -24,9 +24,9 @@ export function openLedger() {
 }
 
 // Keep the read, validation and writes in one transaction so parallel tabs cannot overwrite a stale snapshot.
-export function access(db, edit) {
+export function access(db, edit, day=today()) {
   return new Promise((resolve,reject)=>{
-    const tx=db.transaction(stores,edit?'readwrite':'readonly')
+    const tx=db.transaction(stores,'readwrite')
     const data={}
     let pending=stores.length
     let result, failure
@@ -38,8 +38,9 @@ export function access(db, edit) {
         data[name]=request.result
         if(--pending) return
         try {
-          result=edit?validate(edit(data)):data
-          if(!edit) return
+          const checkpoint=captureWeeklyBudgets(data,day)
+          result=edit?validate(captureWeeklyBudgets(edit(checkpoint),day)):checkpoint
+          if(result===data) return
           for(const key of stores) {
             const store=tx.objectStore(key)
             const ids=new Set(result[key].map(row=>row.id))

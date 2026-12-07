@@ -1,7 +1,8 @@
+import {statisticsPage} from './statistics-view.mjs'
 import {expenseIcon} from './expense-icons.mjs'
 import {detailsTotal} from './salary.mjs'
 import {salaryBar,salaryOverview,salaryForm,renderSalaryResult,salaryCommand,salaryDetails,salaryDetailsEditor,formDetails} from './salary-view.mjs'
-import {categories,methods,historicalMethods,initial,today,cycle,shift,budget,summarize,weeks,yen,validDate,sections,sectionTotal,livingBreakdown,weeklyAllocation,updateWeeklyBudget,acceptsPayment,closeReservation,allocationPlans,fixedPlanSummary,recordAllocationPayment,undoAllocationPayment,ordinaryTransactions,copyFixedPlans,expenseReport} from './ledger.mjs'
+import {categories,methods,historicalMethods,initial,today,cycle,shift,budget,summarize,weeks,weeklyExpenseRows,reservationDisplayOrder,yen,validDate,sections,sectionTotal,livingBreakdown,acceptsPayment,closeReservation,allocationPlans,fixedPlanSummary,recordAllocationPayment,undoAllocationPayment,ordinaryTransactions,copyFixedPlans,expenseReport} from './ledger.mjs'
 import {openLedger,access} from './storage.mjs'
 import {exportCSV,previewCSV,exportBackup,mergeBackup,readBackup} from './interchange.mjs'
 
@@ -38,6 +39,7 @@ const disclosure=(id,heading,body,defaultOpen=false,scope=selected)=> {
   const key=JSON.stringify([scope,id])
   return `<details class="ledger-disclosure" data-disclosure="${esc(key)}" ${(opened.get(key)??defaultOpen)?'open':''}><summary>${heading}</summary>${body}</details>`
 }
+let statsRange=3,statsCategory=categories[0]
 let filters={from:'',to:'',category:'',paymentMethod:''}
 let submitHandler
 let busy=false
@@ -54,11 +56,13 @@ function ordered(rows) {
 }
 function transactionRows(rows,showAllReservationTags=false) {
   const reservationTags=new Map(data.reservations.filter(r=>showAllReservationTags||r.status==='closed').map(r=>[r.id,r.name]))
-  return rows.length?rows.map(t=>`<div class="row expense-row">${expenseIcon(t.category)}
+  const length=showAllReservationTags?rows.reduce((max,row)=>Math.max(max,yen(row.amount).length+1),0):0
+  return rows.length?`<div class="expense-list ${length?'aligned-amounts':''} ${length>18?'long-amounts':''}" style="--amount-ch:${length+3}ch">`+rows.map(t=>`<div class="row expense-row">${expenseIcon(t.category)}
     <div class="expense-copy"><strong>${esc(t.description||(t.type==='transfer'?'转账':t.category==='家居'?'日用品':t.category))}</strong>
     <small>${fmtDate(t.date)} · ${t.type==='fixed'?'固定费用':`${esc(t.paymentMethod)} · ${t.type==='transfer'?'转账':esc(t.category==='家居'?'日用品':t.category)}`}</small>
+    ${t.weeklyShare?'<small>仅计入超出预留的部分</small>':''}
     ${reservationTags.has(t.reservationId)?`<small class="reservation-tag">#${esc(reservationTags.get(t.reservationId))}</small>`:''}</div>
-    ${t.type==='fixed'?`<strong class="money">−${yen(t.amount)}</strong>`:button((t.type==='expense'?'−':'')+yen(t.amount),'transaction',t.id,'money')}</div>`).join(''):'<p class="empty">暂无交易</p>'
+    ${t.type==='fixed'?`<strong class="money">−${yen(t.amount)}</strong>`:button((t.type==='expense'?'−':'')+yen(t.amount),'transaction',t.id,'money')}</div>`).join('')+'</div>':'<p class="empty">暂无交易</p>'
 }
 function period() {
   const b=budget(selected)
@@ -201,21 +205,23 @@ function reservationFacts(r) {
 }
 function reservationContent(r,totals,expandedCard=false) {
   const payments=totals.expenses.filter(t=>t.reservationId===r.id)
+  const active=acceptsPayment(r)
   return `${reservationFacts(r)}<h3>关联消费记录</h3>${transactionRows(ordered(payments))}
-    <div class="actions">
-      ${acceptsPayment(r)?button('＋ 添加相关消费','payment',r.id,'primary')+button('结束预留','close-reservation',r.id):''}
-      ${r.status==='closed'?'':button('管理预留','reservation',r.id)}
+    ${active?`<div class="actions">${button('＋','payment',r.id,'primary reservation-add','添加相关消费')}</div>`:''}
+    <div class="actions reservation-actions">
+      ${active?button('结束预留','close-reservation',r.id):''}
+      ${r.status==='closed'||r.deletedAt?'':button('管理预留','reservation',r.id)}
       ${expandedCard?button('付款明细','reservation-details',r.id):''}
     </div>`
 }
 function reservationsPanel(totals) {
-  return totals.reservations.map(r=>disclosure('reservation:'+r.id,
-    `<strong>${esc(r.name)}</strong><small>${plannedStatus[r.status]} · 待付 ${yen(r.outstanding)}${r.overrun?` · <span class="actual-overrun">超出预留 ${yen(r.overrun)}</span>`:''}</small>`,
+  return reservationDisplayOrder(totals.reservations.filter(r=>!r.deletedAt)).map(r=>disclosure('reservation:'+r.id,
+    `<strong${r.status==='closed'?' class="closed-reservation-title"':''}>${esc(r.name)}</strong><small>${plannedStatus[r.status]} · 待付 ${yen(r.outstanding)}${r.overrun?` · <span class="actual-overrun">超出预留 ${yen(r.overrun)}</span>`:''}</small>`,
     reservationContent(r,totals,true))).join('')||'<p class="empty">暂无预留</p>'
 }
 function reservationPage(b) {
   const totals=summarize(b,data)
-  const r=totals.reservations.find(row=>row.id===route.itemId)
+  const r=totals.reservations.find(row=>row.id===route.itemId&&!row.deletedAt)
   return r?`<h1>${esc(r.name)}</h1><div class="panel">${reservationContent(r,totals)}</div>`:'<p class="panel empty">此预留已移除。</p>'
 }
 function transactionPage() {
@@ -231,31 +237,32 @@ function transactionPage() {
     ${t.note?`<p class="transaction-note">${esc(t.note)}</p>`:''}
     <div class="actions">${button('编辑交易','edit-transaction',t.id,'primary')}</div></div>`
 }
-function weekFacts(w) {
-  const known=w.planned!==undefined
-  const percent=w.planned>0?(w.actual/w.planned*100).toFixed(1)+'%':w.planned===0&&w.actual===0?'0%':'—'
-  return `<dl class="budget-facts"><div><dt>周预算</dt><dd>${known?yen(w.planned):'未设置'}</dd></div>
-    <div><dt>生活支出</dt><dd>${yen(w.actual)}</dd></div>
-    <div><dt>${known&&w.remaining<0?'超支':'剩余'}</dt><dd class="${known&&w.remaining<0?'error':''}">${known?yen(Math.abs(w.remaining)):'—'}</dd></div>
-    <div><dt>使用比例</dt><dd>${percent}</dd></div></dl>`
-}
 function weeklyPanel(b) {
-  const plan=weeklyAllocation(b,data)
-  return `<p class="line muted">已分配 ${yen(plan.planned)} / 可分配 ${yen(plan.limit)}（总预算扣除待付预留）</p>
-    ${plan.over?`<p class="error" role="status">周预算超出可分配金额 ${yen(plan.over)}，请调低周预算。</p>`:''}
-    <div class="weekly-cards">${weeks(b,data).map((w,i)=>`<article class="panel overview-card week-card">
-      <h3>第 ${i+1} 周 · ${dateRange(w.start,w.end)}</h3>${weekFacts(w)}
-      <p class="muted">${Object.entries(w.categories).filter(([,n])=>n>0).map(([name,n])=>name+' '+yen(n)).join(' · ')||'暂无分类支出'}</p>
-      ${button('','week-details',w.start,'card-target','打开第 '+(i+1)+' 周消费记录')}
-      <div class="actions">${button(w.planned===undefined?'设置预算':'修改预算','week-budget',w.start)}</div></article>`).join('')}</div>`
+  const rows=weeks(b,data)
+  const current=rows.find(w=>w.status==='current')
+  const label=w=>dateRange(w.start,w.end)
+  const budgetLabel=w=>w.planned===undefined?'无数据':yen(w.planned)+(w.estimated?'（估算）':'')
+  return `${current?`<article class="panel weekly-current">
+    <h3>第 ${rows.indexOf(current)+1} 周 · ${label(current)} <span class="chip">本周</span></h3>
+    <dl class="budget-facts"><div><dt>已花</dt><dd>${yen(current.actual)}</dd></div>
+    <div><dt>还能花</dt><dd class="${current.canSpend<0?'actual-overrun':''}">${current.canSpend===undefined?'无数据':yen(current.canSpend)}</dd></div></dl>
+    ${current.planned===undefined?'':`<progress aria-label="本周预算使用进度" max="${Math.max(1,current.planned)}" value="${current.planned===0?Number(current.actual>0):Math.min(current.planned,current.actual)}"></progress>
+    <p class="muted">本周预算 ${budgetLabel(current)}</p>`}
+    ${current.canSpend>=0&&current.canSpend<current.remaining?'<p class="available-shortfall">本期可支配生活费低于本周剩余预算。</p>':''}</article>`:''}
+  <table class="weekly-table"><thead><tr><th scope="col">周期</th><th scope="col">已花</th><th scope="col">预算</th></tr></thead>
+    <tbody>${rows.map((w,i)=>`<tr class="week-${w.status}"><th scope="row">${button('第 '+(i+1)+' 周<small>'+label(w)+'</small>','week-details',w.start,'week-link','打开第 '+(i+1)+' 周消费记录')}</th>
+    <td class="${w.remaining<0?'actual-overrun':''}">${w.actual?yen(w.actual):'---'}</td><td>${budgetLabel(w)}</td></tr>`).join('')}</tbody></table>
+  <p class="muted">未来周预算为预计金额，不含预留消费。</p>`
 }
 function weekPage(b) {
   const w=weeks(b,data).find(row=>row.start===weekStart)
   if(!w) return '<p class="panel empty">当前账期没有这一周。</p>'
-  const rows=summarize(b,data).expenses.filter(t=>t.date>=w.start&&t.date<=w.end)
-  return `<h1>每周消费 · ${dateRange(w.start,w.end)}</h1><div class="panel">${weekFacts(w)}
-    <div class="actions">${button(w.planned===undefined?'设置预算':'修改预算','week-budget',w.start)}</div>
-    </div><section class="section"><h2>消费记录</h2><div class="panel"> ${transactionRows(ordered(ordinaryTransactions(rows,data)))}</div></section>${categoryBreakdown(w.categories)}`
+  const rows=weeklyExpenseRows(b,data).filter(t=>t.date>=w.start&&t.date<=w.end)
+  return `<h1>每周消费 · ${dateRange(w.start,w.end)}</h1><div class="panel">
+    <dl class="budget-facts"><div><dt>预算</dt><dd>${w.planned===undefined?'无数据':yen(w.planned)+(w.estimated?'（估算）':'')}</dd></div>
+    <div><dt>已花</dt><dd>${yen(w.actual)}</dd></div>
+    ${w.remaining===undefined?'':`<div><dt>${w.remaining<0?'超支':'剩余'}</dt><dd class="${w.remaining<0?'actual-overrun':''}">${yen(Math.abs(w.remaining))}</dd></div>`}</dl>
+    </div><section class="section"><h2>消费记录</h2><div class="panel">${transactionRows(ordered(rows))}</div></section>${categoryBreakdown(w.categories)}`
 }
 function budgetPage(b) {
   const totals=summarize(b,data)
@@ -297,6 +304,7 @@ function render() {
     updateOffline()
     return
   }
+  if(tab==='stats') {app.innerHTML=statisticsPage(data,today(),statsRange,statsCategory);return}
   if(tab==='transaction') {app.innerHTML=transactionPage();return}
   app.innerHTML=(tab==='week'||tab==='reservation'?'':period())+(!b?`<section class="panel empty"><h1>本期尚未建立预算</h1><div class="actions" style="justify-content:center">${button('建立本期预算','edit-budget','','primary')}${getBudget(data,initial)?button('查看初始账期','initial'):''}</div></section>`:
     tab==='home'?home(b):tab==='records'?records(b):tab==='week'?weekPage(b):tab==='reservation'?reservationPage(b):Object.hasOwn(sections,tab)?sectionPage(b,tab):budgetPage(b))
@@ -493,25 +501,12 @@ function reservationEditor(id) {
     ${r?`<div class="actions">${button('删除预留','delete-reservation',r.id,'danger')}</div>`:''}`,form=>
     save(current=>{
       const old=current.reservations.find(x=>x.id===id)
-      if(id&&!old) throw Error('预留已在其他窗口删除')
+      if(id&&(!old||old.deletedAt)) throw Error('预留已在其他窗口删除')
       if(old?.status==='closed') throw Error('已结束的预留不能修改')
       const now=stamp()
       const row={...old,id:id||crypto.randomUUID(),budgetId:b.id,name:String(form.get('name')).trim(),plannedAmount:Number(form.get('amount')),status:form.get('status'),createdAt:old?.createdAt||now,updatedAt:now}
       return {...current,reservations:upsert(current.reservations,row)}
     },'预留已保存'))
-}
-function weekBudgetEditor(start) {
-  const b=selectedBudget()
-  const w=weeks(b,data).find(row=>row.start===start)
-  if(!w) return
-  show('周预算 · '+dateRange(w.start,w.end),`<label>预算（日元，留空为未设置）<input name="amount" type="number" min="0" step="1" inputmode="numeric" value="${w.planned??''}"></label>`,form=>{
-    const value=form.get('amount')
-    return save(current=>{
-      const latest=current.budgets.find(row=>row.id===b.id)
-      if(!latest) throw Error('此账期已变更，请重试')
-      return updateWeeklyBudget(latest,current,w,value===''?undefined:Number(value))
-    },'周预算已保存')
-  })
 }
 function transactionEditor(id,linked='',week=null) {
   const old=data.transactions.find(t=>t.id===id)
@@ -642,6 +637,14 @@ app.addEventListener('click',event=>{
   if(!command) return
   salaryCommand(command)
 })
+app.addEventListener('change',event=>{
+  const {name,value}=event.target
+  if(tab!=='stats'||!['stats-range','stats-category'].includes(name)) return
+  if(name==='stats-range'&&[3,6,12].includes(Number(value))) statsRange=Number(value)
+  if(name==='stats-category'&&categories.includes(value)) statsCategory=value
+  render()
+  app.querySelector(`[name="${name}"]`)?.focus({preventScroll:true})
+})
 app.addEventListener('input',event=>{
   const form=event.target.closest('#salary-form')
   if(form) {
@@ -688,7 +691,6 @@ document.addEventListener('click',async event=>{
       case 'close-reservation': endReservationEditor(id);break
       case 'edit-transaction': transactionEditor(id);break
       case 'week-details': navigate('week',id);break
-      case 'week-budget': weekBudgetEditor(id);break
       case 'period': selected=shift(selected,Number(id));filters={from:'',to:'',category:'',paymentMethod:''};render();break
       case 'initial': selected=initial;render();break
       case 'copy-fixed-plans': {
@@ -760,9 +762,13 @@ document.addEventListener('click',async event=>{
         if(confirm('确定删除这项预留吗？已经记录的付款会保留。')) {
           busy=true
           await save(current=>{
-            if(current.reservations.find(r=>r.id===id)?.status==='closed') throw Error('已结束的预留必须保留')
-            return {...current,reservations:current.reservations.filter(r=>r.id!==id),
-            transactions:current.transactions.map(t=>t.reservationId===id?{...t,reservationId:'',updatedAt:stamp()}:t)}
+            const row=current.reservations.find(r=>r.id===id)
+            if(!row||row.status==='closed'||row.deletedAt) throw Error('此预留已结束或移除')
+            if(current.transactions.some(t=>t.reservationId===id)) {
+              const deletedAt=stamp()
+              return {...current,reservations:upsert(current.reservations,{...row,status:'cancelled',deletedAt,updatedAt:deletedAt})}
+            }
+            return {...current,reservations:current.reservations.filter(r=>r.id!==id)}
           },'预留已删除')
         }
         break
@@ -804,6 +810,18 @@ async function prepareOffline() {
   }
   updateOffline()
 }
+let observedDay=today()
+async function refreshWeeklyDate() {
+  const day=today()
+  if(!db||!data||day===observedDay||busy||dialog.open) return
+  try {
+    data=await access(db,undefined,day)
+    observedDay=day
+    render()
+  } catch(error) {message(error.message,true)}
+}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden) void refreshWeeklyDate()})
+setInterval(()=>{if(!document.hidden) void refreshWeeklyDate()},60000)
 try {
   db=await openLedger()
   data=await access(db)

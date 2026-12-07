@@ -55,7 +55,6 @@ dialog h2{margin:0 0 12px}
 #notice[data-error=true],.error{color:#9c3029}
 details summary{cursor:pointer;padding:10px 0;min-height:44px}
 .line{line-height:1.6}
-.week{display:grid;gap:6px}
 [hidden]{display:none!important}
 
 input,select,textarea{font-size:1rem}
@@ -100,9 +99,6 @@ progress::-moz-progress-bar{background:var(--green);border-radius:8px}
 .budget-facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:8px 0 12px}
 .budget-facts dt{font-size:.875rem;color:var(--muted)}
 .budget-facts dd{margin:3px 0 0;font-weight:700;overflow-wrap:anywhere}
-.week-card{position:relative}
-.week-card:has(.card-target:active){background:#edf5ef}
-.week-card .actions button{position:relative;z-index:2}
 
 .actual-overrun{color:#DC2626;font-weight:700}
 .actual-overrun-mark{position:absolute;right:0;inset-block:-2px;width:5px;border-radius:3px;background:#DC2626}
@@ -138,3 +134,39 @@ progress::-moz-progress-bar{background:var(--green);border-radius:8px}
 
 .living-legend.compact-legend{display:flex;flex-wrap:wrap;gap:6px 12px}
 .compact-legend li{display:flex;align-items:center;gap:5px;white-space:nowrap}
+
+.aligned-amounts .expense-row>.money{display:flex;align-items:center;justify-content:flex-end;flex:0 0 clamp(min(7.25rem,53%),var(--amount-ch),66%);min-width:0;min-height:44px;padding:0 10px;text-align:right;white-space:nowrap;overflow-wrap:normal}
+.long-amounts .expense-row>.money{font-size:.74rem}
+@media (max-width:350px){.long-amounts .expense-row>.money{font-size:.66rem}}
+.closed-reservation-title{color:color-mix(in srgb,currentColor 50%,var(--paper))}
+.reservation-add{display:grid;place-items:center;width:44px;height:44px;padding:0;border-radius:50%;font-size:1.4rem;line-height:1}
+.reservation-actions{gap:8px}
+.reservation-actions button{flex:0 0 5.75rem;min-height:44px;padding:6px;font-size:.875rem;white-space:nowrap}
+.reservation-actions:empty{margin:0}
+.weekly-current{background:var(--mint)}
+.weekly-current h3{line-height:2}
+.weekly-current progress{width:100%;margin:8px 0;}
+.weekly-table,.stats-table{width:100%;border-collapse:collapse;margin:10px 0;font-variant-numeric:tabular-nums}
+.weekly-table th,.weekly-table td,.stats-table th,.stats-table td{padding:8px 4px;border-bottom:1px solid var(--line);text-align:right}
+.weekly-table th:first-child,.stats-table th:first-child{text-align:left}
+.weekly-table td,.stats-table td{white-space:nowrap;font-size:.875rem}
+.week-link{min-height:44px;border:0;padding:2px 4px;text-align:left;background:transparent}
+.week-current{background:var(--mint)}
+.week-future{color:var(--muted)}
+.nav-stats{width:20px;height:20px;vertical-align:middle;display:inline-block}
+.stats-range{max-width:12rem}
+.stats-card{margin:14px 0}
+.stats-card h2{margin-bottom:8px}
+.stats-card label{max-width:13rem}
+.stats-chart{display:block;width:100%;height:auto;color:var(--green);margin:8px 0}
+.stats-chart text{font-size:19px;fill:var(--muted)}
+.chart-axis{stroke:var(--line);stroke-width:2}
+.chart-budget{fill:var(--mint)}
+.chart-spent,.chart-dot{fill:var(--green)}
+.chart-over{fill:#ad423b}
+.chart-line{fill:none;stroke:var(--green);stroke-width:3}
+.budget-history{display:grid;grid-template-columns:repeat(auto-fit,minmax(75px,1fr));gap:6px;list-style:none;margin:8px 0 0;padding:0}
+.budget-history li{padding:7px 4px;border:1px solid var(--line);border-radius:10px;text-align:center;font-size:.8rem}
+.budget-history strong,.budget-history small{display:block}
+.budget-history .budget-met{background:var(--mint);color:var(--green)}
+.budget-history .budget-over{background:#faeae8;color:#a12e29}
